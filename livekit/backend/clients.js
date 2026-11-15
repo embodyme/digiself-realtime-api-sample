@@ -16,7 +16,8 @@ import {
   currentMode,
   clientConnections,
   roomVoiceIds,
-  roomModes
+  roomModes,
+  interruptSpeechRooms
 } from './config.js';
 
 /* ---------- Helper Functions ---------- */
@@ -244,6 +245,15 @@ function handleRealtimeEvent(key, event) {
       // so stop forwarding what is left of it.
       clientData.currentOpenAIResponseId = null;
       clientData.currentOpenAIRequestId = null;
+      // Text mode without interrupt_speech: the avatar would speak on until its next reply.
+      // speech_stop makes it end the reply at a natural point in its audio instead.
+      if (clientData.mode === 'text' &&
+          !interruptSpeechRooms.has(clientData.roomName) &&
+          clientData.streamWs &&
+          clientData.streamWs.readyState === WebSocket.OPEN &&
+          clientData.textMetadataSent) {
+        clientData.streamWs.send(JSON.stringify({ type: 'speech_stop' }));
+      }
       break;
     }
 

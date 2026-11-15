@@ -3,255 +3,112 @@ import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-dotenv.config({ path: join(__dirname, '.env') });
+dotenv.config({ path: join(dirname(fileURLToPath(import.meta.url)), '.env') });
 
 const PORT = process.env.PORT || 3000;
-const openaiApiKey = process.env.OPENAI_API_KEY;
-const digiselfApiKey = process.env.DIGISELF_API_KEY;
-const digiselfApiBaseUrl = process.env.DIGISELF_API_BASE_URL;
+const API_KEY = process.env.DIGISELF_API_KEY;
+const API_BASE_URL = process.env.DIGISELF_API_BASE_URL || 'https://realtime-api.digiself.tech';
 
-console.log('[Server] Starting...');
+// What the avatar is told and how it opens the conversation. Change these to fit your use case.
+const CONVERSATION = {
+  instructions: 'You are a friendly assistant. Keep your answers short and conversational.',
+  greeting: 'Hi! What would you like to talk about?',
+};
 
-// Helper function to parse request body
-async function parseRequestBody(req) {
-  return new Promise((resolve, reject) => {
-    let body = '';
-    req.on('data', (chunk) => {
-      body += chunk.toString();
-    });
-    req.on('end', () => {
-      try {
-        resolve(JSON.parse(body));
-      } catch (error) {
-        reject(new Error('Invalid JSON'));
-      }
-    });
-    req.on('error', reject);
-  });
+if (!API_KEY) {
+  console.error('DIGISELF_API_KEY is required');
+  process.exit(1);
 }
 
-// Helper function to send JSON response
-function sendJsonResponse(res, statusCode, data) {
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+/** Calls the DigiSelf Management API and returns the parsed JSON response. */
+async function callApi(path, options = {}) {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY },
+    body: options.body ? JSON.stringify(options.body) : undefined,
   });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`${options.method || 'GET'} ${path} failed (${response.status}): ${text}`);
+  }
+  return JSON.parse(text);
+}
+
+/**
+ * Starts a conversation with an avatar and returns what the browser needs to join it.
+ * DigiSelf listens to the participant, generates the replies and makes the avatar speak,
+ * so there is no speech recognition, LLM or text-to-speech to set up here.
+ */
+async function startSession(avatarId) {
+  // 1. Create a room. `conversation` is what makes the avatar talk with the participant.
+  const { job_id } = await callApi('/api/rooms', {
+    method: 'POST',
+    body: { avatar_id: avatarId, avatar_name: 'Avatar', conversation: CONVERSATION },
+  });
+  console.log(`[Session] Room creation started (job ${job_id})`);
+
+  // 2. Wait until the avatar is ready. Each request waits up to 120 seconds.
+  let job;
+  do {
+    job = await callApi(`/api/rooms/wait/${job_id}?timeout=120`);
+  } while (job.status === 'pending' || job.status === 'in_progress');
+  if (job.status !== 'completed') {
+    throw new Error(job.error || 'Room creation failed');
+  }
+  const { room_name } = job.result;
+  console.log(`[Session] Room ${room_name} is ready`);
+
+  // 3. Create a token for the participant to join the room with.
+  const { token } = await callApi(`/api/rooms/${room_name}/participants`, {
+    method: 'POST',
+    body: { user_name: 'user1' },
+  });
+
+  return { room_name, token };
+}
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+};
+
+function sendJson(res, statusCode, data) {
+  res.writeHead(statusCode, { 'Content-Type': 'application/json', ...CORS_HEADERS });
   res.end(JSON.stringify(data));
 }
 
+async function readJson(req) {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  return body ? JSON.parse(body) : {};
+}
+
 const server = http.createServer(async (req, res) => {
-  // Handle CORS preflight
+  // CORS preflight
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-    });
+    res.writeHead(204, CORS_HEADERS);
     res.end();
     return;
   }
 
-  console.log(`[${req.method}] ${req.url}`);
-
-  // POST /api/openai/session - Create OpenAI ephemeral token
-  if (req.url === '/api/openai/session' && req.method === 'POST') {
-    if (!openaiApiKey) {
-      sendJsonResponse(res, 500, { error: 'OPENAI_API_KEY is not configured' });
-      return;
-    }
-
+  // POST /api/session - Start a conversation with an avatar
+  if (req.url === '/api/session' && req.method === 'POST') {
     try {
-      const openaiResponse = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${openaiApiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          session: {
-            type: 'realtime',
-            model: 'gpt-realtime-2.1',
-            instructions: 'You are a helpful assistant.',
-            // Text output only: DigiSelf speaks the text with its own TTS
-            output_modalities: ['text'],
-            // Minimal reasoning keeps the first reply fast. max_output_tokens includes reasoning tokens.
-            reasoning: { effort: 'minimal' },
-            max_output_tokens: 1024,
-            audio: {
-              input: {
-                turn_detection: {
-                  type: 'server_vad',
-                  threshold: 0.5,
-                  prefix_padding_ms: 150,
-                  silence_duration_ms: 100,
-                  create_response: true,
-                  interrupt_response: true,
-                },
-              },
-            },
-          },
-        }),
-      });
-
-      if (!openaiResponse.ok) {
-        const errorText = await openaiResponse.text();
-        console.error(`[OpenAI Session] Failed: ${openaiResponse.status} ${errorText}`);
-        sendJsonResponse(res, openaiResponse.status, { error: 'Failed to create OpenAI session', details: errorText });
+      const { avatar_id } = await readJson(req);
+      if (!avatar_id) {
+        sendJson(res, 400, { error: 'avatar_id is required' });
         return;
       }
-
-      const sessionData = await openaiResponse.json();
-      console.log('[OpenAI Session] Ephemeral token created successfully');
-      sendJsonResponse(res, 200, sessionData);
+      sendJson(res, 200, await startSession(avatar_id));
     } catch (error) {
-      console.error('[OpenAI Session] Error:', error.message);
-      sendJsonResponse(res, 500, { error: 'Internal server error', details: error.message });
+      console.error('[Session] Failed:', error.message);
+      sendJson(res, 500, { error: error.message });
     }
     return;
   }
 
-  // POST /api/rooms - Create a new room
-  if (req.url === '/api/rooms' && req.method === 'POST') {
-    try {
-      const body = await parseRequestBody(req);
-      const { avatar_id, avatar_name, interrupt_speech } = body;
-
-      if (!digiselfApiBaseUrl) {
-        sendJsonResponse(res, 500, { error: 'DIGISELF_API_BASE_URL is not configured' });
-        return;
-      }
-
-      console.log(`[Room API] Creating room via ${digiselfApiBaseUrl}/api/rooms`);
-
-      // Create room (returns 202 + job_id)
-      // Note: For browserDirect, we don't send output_url
-      const createResponse = await fetch(`${digiselfApiBaseUrl}/api/rooms`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': digiselfApiKey || '',
-        },
-        body: JSON.stringify({
-          avatar_id,
-          avatar_name,
-          interrupt_speech,
-        }),
-      });
-
-      const responseText = await createResponse.text();
-      console.log(`[Room API] Response status: ${createResponse.status}, body: ${responseText.substring(0, 200)}`);
-
-      if (!createResponse.ok) {
-        sendJsonResponse(res, createResponse.status, { error: `Failed to create room: ${responseText}` });
-        return;
-      }
-
-      // Parse JSON
-      let jobData;
-      try {
-        jobData = JSON.parse(responseText);
-      } catch (parseError) {
-        console.error('[Room API] Failed to parse response as JSON:', responseText.substring(0, 500));
-        sendJsonResponse(res, 500, { error: `Invalid JSON response from API: ${responseText.substring(0, 200)}` });
-        return;
-      }
-
-      console.log(`[Room API] Room creation job started: ${jobData.job_id}`);
-
-      // Return job_id immediately
-      sendJsonResponse(res, 202, jobData);
-    } catch (error) {
-      console.error('[Room API] Error creating room:', error);
-      sendJsonResponse(res, 500, { error: error.message });
-    }
-    return;
-  }
-
-  // GET /api/rooms/wait/:jobId - Wait for room creation
-  const roomWaitMatch = req.url.match(/^\/api\/rooms\/wait\/([^\/\?]+)(\?.*)?$/);
-  if (roomWaitMatch && req.method === 'GET') {
-    const jobId = decodeURIComponent(roomWaitMatch[1]);
-    const urlParams = new URLSearchParams(roomWaitMatch[2] || '');
-    const timeout = urlParams.get('timeout') || '5';
-
-    try {
-      const waitResponse = await fetch(
-        `${digiselfApiBaseUrl}/api/rooms/wait/${jobId}?timeout=${timeout}`,
-        {
-          method: 'GET',
-          headers: {
-            'x-api-key': digiselfApiKey || '',
-          },
-        }
-      );
-
-      if (!waitResponse.ok) {
-        const errorText = await waitResponse.text();
-        sendJsonResponse(res, waitResponse.status, { error: `Failed to wait for room: ${errorText}` });
-        return;
-      }
-
-      const roomResult = await waitResponse.json();
-      console.log(`[Room API] Room wait result (job: ${jobId}):`, roomResult.status);
-
-      // Return result with progress info
-      sendJsonResponse(res, 200, roomResult);
-    } catch (error) {
-      console.error('[Room API] Error waiting for room:', error);
-      sendJsonResponse(res, 500, { error: error.message });
-    }
-    return;
-  }
-
-  // POST /api/rooms/:roomName/participants - Add participant and get token
-  const participantMatch = req.url.match(/^\/api\/rooms\/([^\/]+)\/participants$/);
-  if (participantMatch && req.method === 'POST') {
-    const roomName = decodeURIComponent(participantMatch[1]);
-
-    try {
-      const body = await parseRequestBody(req);
-      const { user_name } = body;
-
-      if (!digiselfApiBaseUrl) {
-        sendJsonResponse(res, 500, { error: 'DIGISELF_API_BASE_URL is not configured' });
-        return;
-      }
-
-      const response = await fetch(`${digiselfApiBaseUrl}/api/rooms/${encodeURIComponent(roomName)}/participants`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': digiselfApiKey || '',
-        },
-        body: JSON.stringify({
-          room_name: roomName,
-          user_name,
-        }),
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        sendJsonResponse(res, response.status, { error: `Failed to add participant: ${errorText}` });
-        return;
-      }
-
-      const tokenData = await response.json();
-      console.log(`[Participant API] Token generated for ${user_name} in room ${roomName}`);
-      sendJsonResponse(res, 200, tokenData);
-    } catch (error) {
-      console.error('[Participant API] Error adding participant:', error);
-      sendJsonResponse(res, 500, { error: error.message });
-    }
-    return;
-  }
-
-  // 404 for all other routes
-  sendJsonResponse(res, 404, { error: 'Not found' });
+  sendJson(res, 404, { error: 'Not found' });
 });
 
 server.listen(PORT, () => {

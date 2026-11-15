@@ -30,6 +30,8 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - DIGISELF_API_KEY=${DIGISELF_API_KEY}
       - AUDIO_FILE_URL=${AUDIO_FILE_URL}
+      - DIGISELF_API_BASE_URL=${DIGISELF_API_BASE_URL:-}
+      - DIGISELF_STREAM_API_URL=${DIGISELF_STREAM_API_URL:-}
     restart: unless-stopped
 
 volumes:

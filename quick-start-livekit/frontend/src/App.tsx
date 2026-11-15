@@ -1,241 +1,141 @@
-import { useState, useRef } from 'react';
-import { Room, RoomEvent } from 'livekit-client';
-import { RoomAudioRenderer, RoomContext } from '@livekit/components-react';
-import { BrowserDirectConnection } from './browserDirect';
-import { VideoConference } from './VideoConference';
-import { LIVEKIT_SERVER_URL, BACKEND_URL, STREAM_API_URL } from './config';
-import '@livekit/components-styles';
+import { useEffect, useRef, useState } from 'react';
+import { Room, RoomEvent, Track, createLocalAudioTrack, type LocalAudioTrack } from 'livekit-client';
+import { LIVEKIT_SERVER_URL, BACKEND_URL } from './config';
 
 export default function App() {
-  const [isConnected, setIsConnected] = useState(false);
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState('');
-
-  // Form fields
   const [avatarId, setAvatarId] = useState('');
+  const [status, setStatus] = useState('');
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [isConnected, setIsConnected] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const [roomName, setRoomName] = useState('');
-  const [room, setRoom] = useState<Room | null>(null);
   const roomRef = useRef<Room | null>(null);
-  const browserDirectRef = useRef<BrowserDirectConnection | null>(null);
+  const microphoneRef = useRef<LocalAudioTrack | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
 
   const handleConnect = async () => {
     setIsConnecting(true);
     setError(null);
 
     try {
-      // 1. Create room
-      setStatus('Creating room...');
-      const createRes = await fetch(`${BACKEND_URL}/api/rooms`, {
+      // 1. Open the microphone first. The browser may ask for permission here, and the
+      //    avatar greets you as soon as it hears the microphone.
+      setStatus('Opening microphone...');
+      const microphone = await createLocalAudioTrack();
+      microphoneRef.current = microphone;
+
+      // 2. Ask the backend to start a conversation. It creates the room and returns
+      //    a token to join it with. The avatar takes a little while to get ready.
+      setStatus('Starting avatar...');
+      const response = await fetch(`${BACKEND_URL}/api/session`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // interrupt_speech: false keeps the avatar talking when the user speaks (the API default is true)
-        body: JSON.stringify({ avatar_id: avatarId, avatar_name: 'Avatar', interrupt_speech: false }),
+        body: JSON.stringify({ avatar_id: avatarId }),
       });
-
-      if (!createRes.ok) {
-        const errorData = await createRes.json();
-        throw new Error(errorData.error || 'Failed to create room');
+      const session = await response.json();
+      if (!response.ok) {
+        throw new Error(session.error || 'Failed to start the session');
       }
 
-      const { job_id } = await createRes.json();
-
-      // 2. Wait for room
-      setStatus('Waiting for room...');
-      let roomData;
-      while (true) {
-        const waitRes = await fetch(`${BACKEND_URL}/api/rooms/wait/${job_id}?timeout=5`);
-
-        if (!waitRes.ok) {
-          const errorData = await waitRes.json();
-          throw new Error(errorData.error || 'Failed to wait for room');
-        }
-
-        const data = await waitRes.json();
-        if (data.status === 'completed') {
-          roomData = data.result;
-          break;
-        }
-        if (data.status === 'failed') {
-          throw new Error(data.error || 'Room creation failed');
-        }
-      }
-
-      // 3. Get participant token
-      setStatus('Getting token...');
-      const tokenRes = await fetch(`${BACKEND_URL}/api/rooms/${roomData.room_name}/participants`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_name: 'user1' }),
-      });
-
-      if (!tokenRes.ok) {
-        const errorData = await tokenRes.json();
-        throw new Error(errorData.error || 'Failed to get participant token');
-      }
-
-      const { token: participantToken } = await tokenRes.json();
-
-      // 4. Connect to Livekit
-      // This single connection is also used for rendering. Joining again with the same
-      // token would disconnect this one (duplicate identity) and drop the mic published below.
-      setStatus('Connecting to Livekit...');
+      // 3. Join the room and show the avatar's video and audio as they arrive.
+      setStatus('Connecting...');
       const room = new Room();
-      await room.connect(LIVEKIT_SERVER_URL, participantToken);
       roomRef.current = room;
-      room.on(RoomEvent.Disconnected, handleDisconnect);
-
-      // Start playing the avatar audio before the setup below (see HiddenRoomAudioPrewarm)
-      setRoom(room);
-      await waitForNextPaint();
-
-      // 5. Publish the user's microphone to Livekit.
-      //
-      // With interrupt_speech: true (step 1), the DigiSelf avatar uses the audio from Livekit to detect
-      // user speech and interrupt its own playback. This sample turns interruption off, so the track
-      // is only used once interrupt_speech is set to true.
-      await room.localParticipant.setMicrophoneEnabled(true);
-
-      // 6. Start BrowserDirect
-      setStatus('Starting...');
-      const conn = new BrowserDirectConnection({
-        roomName: roomData.room_name,
-        streamApiToken: roomData.token,
-        streamApiUrl: STREAM_API_URL,
-        backendUrl: BACKEND_URL,
-        onStatusChange: setStatus,
-        onError: setError,
+      room.on(RoomEvent.TrackSubscribed, (track) => {
+        if (track.kind === Track.Kind.Video && videoRef.current) {
+          track.attach(videoRef.current);
+        }
+        if (track.kind === Track.Kind.Audio && audioRef.current) {
+          track.attach(audioRef.current);
+        }
       });
-      await conn.connect();
-      browserDirectRef.current = conn;
+      room.on(RoomEvent.Disconnected, handleDisconnect);
+      await room.connect(LIVEKIT_SERVER_URL, session.token);
 
-      setRoomName(roomData.room_name);
+      // 4. Publish the microphone. The avatar starts listening, greets you and
+      //    answers what you say.
+      await room.localParticipant.publishTrack(microphone);
+
       setIsConnected(true);
-      setStatus('Connected!');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Connection failed');
-      // Release whatever was set up before the failure
-      browserDirectRef.current?.close();
-      browserDirectRef.current = null;
-      roomRef.current?.disconnect();
-      roomRef.current = null;
+      handleDisconnect();
     } finally {
       setIsConnecting(false);
+      setStatus('');
     }
   };
 
-  // Also runs when the room is closed from the server side. Safe to call twice:
-  // the refs are cleared before disconnecting, which fires this handler again.
-  // The error is kept so that a failed setup still shows why; handleConnect clears it.
+  // Leaving the room ends the conversation. Also runs when the room is closed from
+  // the server side; the ref is cleared first because disconnecting fires this again.
   function handleDisconnect() {
-    browserDirectRef.current?.close();
-    browserDirectRef.current = null;
-    const currentRoom = roomRef.current;
+    const room = roomRef.current;
     roomRef.current = null;
-    currentRoom?.disconnect();
-    setRoom(null);
+    room?.disconnect();
+    microphoneRef.current?.stop();
+    microphoneRef.current = null;
     setIsConnected(false);
-    setStatus('');
   }
 
-  if (isConnected && room) {
-    return (
-      <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
-        <div style={{ padding: '10px', background: '#333', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <div>Room: {roomName}</div>
-            <div>Status: {status}</div>
-          </div>
-          <button
-            onClick={handleDisconnect}
-            style={{ padding: '8px 16px', cursor: 'pointer' }}
-          >
-            Disconnect
-          </button>
-        </div>
-        <RoomContext.Provider value={room}>
-          <div data-lk-theme="default" style={{ flex: 1 }}>
-            <VideoConference excludeSelf={true} />
-            <RoomAudioRenderer />
-          </div>
-        </RoomContext.Provider>
-      </div>
-    );
-  }
+  // Leave the room when the page is closed
+  useEffect(() => handleDisconnect, []);
 
   return (
-    <div style={{ padding: '40px', maxWidth: '400px', margin: '0 auto', fontFamily: 'system-ui, sans-serif' }}>
+    <div style={{ padding: '40px', maxWidth: '640px', margin: '0 auto', fontFamily: 'system-ui, sans-serif' }}>
       <h1 style={{ marginBottom: '24px' }}>Quick Start</h1>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-        <div>
-          <label style={{ display: 'block', marginBottom: '4px', fontSize: '14px', fontWeight: '500' }}>
-            Avatar ID *
-          </label>
-          <input
-            type="text"
-            placeholder="Avatar ID"
-            value={avatarId}
-            onChange={(e) => setAvatarId(e.target.value)}
-            style={{ width: '100%', padding: '8px', fontSize: '14px', border: '1px solid #ccc', borderRadius: '4px' }}
-          />
-        </div>
-
-        <button
-          onClick={handleConnect}
-          disabled={isConnecting || !avatarId}
-          style={{
-            marginTop: '8px',
-            padding: '12px',
-            fontSize: '16px',
-            fontWeight: '500',
-            backgroundColor: isConnecting || !avatarId ? '#ccc' : '#007bff',
-            color: '#fff',
-            border: 'none',
-            borderRadius: '4px',
-            cursor: isConnecting || !avatarId ? 'not-allowed' : 'pointer',
-          }}
-        >
-          {isConnecting ? status : 'Start Session'}
-        </button>
-
-        {error && (
-          <div style={{ marginTop: '8px', padding: '8px', backgroundColor: '#ffe7e7', color: '#d00', borderRadius: '4px', fontSize: '14px' }}>
-            {error}
+      {!isConnected && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxWidth: '400px' }}>
+          <div>
+            <label htmlFor="avatarId" style={{ display: 'block', marginBottom: '4px', fontSize: '14px', fontWeight: '500' }}>
+              Avatar ID *
+            </label>
+            <input
+              id="avatarId"
+              type="text"
+              placeholder="Avatar ID"
+              value={avatarId}
+              onChange={(e) => setAvatarId(e.target.value)}
+              disabled={isConnecting}
+              style={{ width: '100%', padding: '8px', fontSize: '14px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
+            />
           </div>
-        )}
-      </div>
 
-      {room && <HiddenRoomAudioPrewarm room={room} />}
+          <button
+            onClick={handleConnect}
+            disabled={isConnecting || !avatarId.trim()}
+            style={{
+              marginTop: '8px',
+              padding: '12px',
+              fontSize: '16px',
+              fontWeight: '500',
+              backgroundColor: isConnecting || !avatarId.trim() ? '#ccc' : '#007bff',
+              color: '#fff',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: isConnecting || !avatarId.trim() ? 'not-allowed' : 'pointer',
+            }}
+          >
+            {isConnecting ? status : 'Start Session'}
+          </button>
+
+          {error && (
+            <div style={{ marginTop: '8px', padding: '8px', backgroundColor: '#ffe7e7', color: '#d00', borderRadius: '4px', fontSize: '14px' }}>
+              {error}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* The avatar. The elements stay mounted so that tracks can be attached as soon as they arrive. */}
+      <div style={{ display: isConnected ? 'block' : 'none' }}>
+        <video ref={videoRef} autoPlay playsInline style={{ width: '100%', borderRadius: '8px', background: '#000' }} />
+        <audio ref={audioRef} autoPlay />
+        <button onClick={handleDisconnect} style={{ marginTop: '12px', padding: '8px 16px', fontSize: '14px', cursor: 'pointer' }}>
+          Disconnect
+        </button>
+      </div>
     </div>
   );
-}
-
-// Plays the avatar audio while BrowserDirect is still starting. Chrome keeps receiving
-// remote audio that no element plays and buffers it, so a renderer mounted seconds later
-// would start that far behind the avatar video and only slowly catch up.
-function HiddenRoomAudioPrewarm({ room }: { room: Room }) {
-  return (
-    <RoomContext.Provider value={room}>
-      <div
-        aria-hidden="true"
-        style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0, pointerEvents: 'none' }}
-      >
-        <RoomAudioRenderer />
-      </div>
-    </RoomContext.Provider>
-  );
-}
-
-// Resolves once the next frame has been painted. requestAnimationFrame does not run in
-// background tabs, so a timer resolves it there.
-function waitForNextPaint(): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, 200);
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      clearTimeout(timer);
-      resolve();
-    }));
-  });
 }

@@ -155,6 +155,10 @@ export class BrowserDirectConnection {
         if (this.config.interruptSpeech) {
           this.currentResponseId = null;
           this.currentRequestId = null;
+        } else if (this.config.mode === 'text') {
+          // Without Interrupt Speech the avatar would speak on until its next reply.
+          // speech_stop makes it end the reply at a natural point in its audio instead.
+          this.sendToStreamApi({ type: 'speech_stop' });
         }
         break;
 

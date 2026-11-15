@@ -84,7 +84,7 @@ function sendJsonResponse(res, statusCode, data) {
  * @returns {http.Server} The HTTP server instance
  */
 function startHybridServer() {
-  const httpPort = 4000;
+  const httpPort = Number(process.env.PORT) || 4000;
 
   const server = http.createServer(async (req, res) => {
     // Enable CORS for all requests
@@ -234,7 +234,7 @@ function startHybridServer() {
     if (req.url === '/api/bots' && req.method === 'POST') {
       try {
         const body = await parseRequestBody(req);
-        const { bot_name, meeting_url, output_url, avatar_id } = body;
+        const { bot_name, meeting_url, output_url, avatar_id, conversation } = body;
 
         if (!digiselfApiBaseUrl) {
           sendJsonResponse(res, 500, { error: 'DIGISELF_API_BASE_URL is not configured' });
@@ -248,7 +248,14 @@ function startHybridServer() {
             'Content-Type': 'application/json',
             'x-api-key': digiselfApiKey || '',
           },
-          body: JSON.stringify({
+          body: JSON.stringify(conversation ? {
+            // Default mode: DigiSelf listens to the meeting, generates the replies and
+            // speaks them, so the bot needs no output_url and nothing is sent to the Stream API
+            bot_name,
+            meeting_url,
+            avatar_id,
+            conversation,
+          } : {
             bot_name,
             meeting_url,
             output_url,
@@ -318,11 +325,12 @@ function startHybridServer() {
 
   /* ---------- WebSocket Server Setup ---------- */
 
-  const { pathname } = new URL(outputWsUrl);
-  const wss = new WebSocketServer({
-    server: server,
-    path: pathname
-  });
+  // The meeting bot sends the meeting audio to OUTPUT_WEBSOCKET_URL. Only bots created in
+  // Text, Audio or File mode use it, so without the URL no bot connection is accepted.
+  const pathname = outputWsUrl ? new URL(outputWsUrl).pathname : null;
+  const wss = new WebSocketServer(outputWsUrl
+    ? { server: server, path: pathname }
+    : { noServer: true });
 
   // WebSocket connection handler for meeting bot input
   wss.on('connection', (ws) => {
@@ -416,7 +424,7 @@ function startHybridServer() {
   server.listen(httpPort, () => {
     console.log(`\n Meeting Bot Backend Server listening on port ${httpPort}`);
     console.log(`   - HTTP endpoints: http://localhost:${httpPort}`);
-    console.log(`   - WebSocket path: ws://localhost:${httpPort}${pathname}`);
+    console.log(`   - WebSocket path: ${pathname ? `ws://localhost:${httpPort}${pathname}` : '(disabled, Default mode only)'}`);
     console.log('\n=== API Endpoints ===');
     console.log(`GET  http://localhost:${httpPort}/api/admin/status`);
     console.log(`POST http://localhost:${httpPort}/api/admin/mode`);

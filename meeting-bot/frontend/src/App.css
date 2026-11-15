@@ -211,3 +211,42 @@
   color: #718096;
   word-break: break-all;
 }
+
+.textarea {
+  font-family: inherit;
+  resize: vertical;
+}
+
+.transcript {
+  margin-top: 24px;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.transcript-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #718096;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 12px;
+}
+
+.transcript-line {
+  font-size: 14px;
+  line-height: 1.5;
+  color: #1a202c;
+  margin-bottom: 6px;
+}
+
+.transcript-line-pending {
+  opacity: 0.6;
+}
+
+.transcript-speaker {
+  font-weight: 600;
+  color: #4a5568;
+}

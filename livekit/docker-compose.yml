@@ -12,6 +12,8 @@ services:
       - NODE_ENV=development
       - VITE_OUTPUT_WEBSOCKET_URL=${OUTPUT_WEBSOCKET_URL}
       - VITE_BACKEND_URL=${VITE_BACKEND_URL:-http://localhost:3000}
+      - VITE_LIVEKIT_SERVER_URL=${LIVEKIT_SERVER_URL:-}
+      - VITE_STREAM_API_URL=${DIGISELF_STREAM_API_URL:-}
     depends_on:
       - livekit-backend
 
@@ -30,6 +32,8 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - DIGISELF_API_KEY=${DIGISELF_API_KEY}
       - AUDIO_FILE_URL=${AUDIO_FILE_URL}
+      - DIGISELF_API_BASE_URL=${DIGISELF_API_BASE_URL:-}
+      - DIGISELF_STREAM_API_URL=${DIGISELF_STREAM_API_URL:-}
     restart: unless-stopped
     command: "npm run dev"
 

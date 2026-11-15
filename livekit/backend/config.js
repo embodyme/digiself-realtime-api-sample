@@ -11,10 +11,10 @@ config();
 /* ---------- API URL Constants ---------- */
 
 /** Base URL for the Stream API WebSocket connection */
-export const streamApiUrlBase = 'wss://stream-api.digiself.tech';
+export const streamApiUrlBase = process.env.DIGISELF_STREAM_API_URL || 'wss://stream-api.digiself.tech';
 
 /** Base URL for the Digiself API */
-export const digiselfApiBaseUrl = 'https://realtime-api.digiself.tech';
+export const digiselfApiBaseUrl = process.env.DIGISELF_API_BASE_URL || 'https://realtime-api.digiself.tech';
 
 /* ---------- Environment Variables ---------- */
 
@@ -145,10 +145,17 @@ export const roomVoiceIds = new Map();
  */
 export const roomModes = new Map();
 
+/**
+ * Rooms created with interrupt_speech on: DigiSelf stops the avatar at once when the user
+ * starts speaking, so the backend does not ask it to stop (speech_stop).
+ * Holds the job ID while the room is being created, then the room name.
+ * @type {Set<string>}
+ */
+export const interruptSpeechRooms = new Set();
+
 /* ---------- Startup Validation ---------- */
 
-// Validate required environment variables for text and audio modes
-if ((currentMode === 'text' || currentMode === 'audio') && !openaiApiKey) {
-  console.error("OPENAI_API_KEY is required for text and audio modes");
-  process.exit(1);
+// Default mode needs neither OpenAI nor the backend WebSocket: DigiSelf runs the conversation
+if (!openaiApiKey) {
+  console.warn('OPENAI_API_KEY is not set: Text and Audio modes are not available');
 }

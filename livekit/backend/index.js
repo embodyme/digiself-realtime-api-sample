@@ -19,7 +19,8 @@ import {
   setCurrentMode,
   clientConnections,
   roomVoiceIds,
-  roomModes
+  roomModes,
+  interruptSpeechRooms
 } from './config.js';
 
 import {
@@ -125,7 +126,7 @@ function selectAudioSource(clientData, payload) {
  * @returns {http.Server} The HTTP server instance
  */
 function startHybridServer() {
-  const httpPort = 3000;
+  const httpPort = Number(process.env.PORT) || 3000;
 
   const server = http.createServer(async (req, res) => {
     // Enable CORS for all requests
@@ -288,7 +289,7 @@ function startHybridServer() {
     if (req.url === '/api/rooms' && req.method === 'POST') {
       try {
         const body = await parseRequestBody(req);
-        const { output_url, avatar_id, avatar_name, interrupt_speech } = body;
+        const { output_url, avatar_id, avatar_name, interrupt_speech, conversation } = body;
 
         if (!digiselfApiBaseUrl) {
           sendJsonResponse(res, 500, { error: 'DIGISELF_API_BASE_URL is not configured' });
@@ -304,7 +305,13 @@ function startHybridServer() {
             'Content-Type': 'application/json',
             'x-api-key': digiselfApiKey || '',
           },
-          body: JSON.stringify({
+          body: JSON.stringify(conversation ? {
+            // Default mode: DigiSelf listens to the participant, generates the replies and
+            // speaks them, so the room needs no output_url and nothing is sent to the Stream API
+            avatar_id,
+            avatar_name,
+            conversation
+          } : {
             // Browser Direct rooms need no output_url: the agent then sends no room audio
             output_url: output_url || undefined,
             avatar_id,
@@ -332,6 +339,7 @@ function startHybridServer() {
         }
 
         console.log(`[Room API] Room creation job started: ${jobData.job_id}`);
+        if (interrupt_speech && !conversation) interruptSpeechRooms.add(jobData.job_id);
 
         // Return job_id immediately
         sendJsonResponse(res, 202, jobData);
@@ -368,6 +376,10 @@ function startHybridServer() {
 
         const roomResult = await waitResponse.json();
         console.log(`[Room API] Room wait result (job: ${jobId}):`, roomResult);
+        // The job's room is known now: remember its interrupt_speech by the room name
+        if (roomResult.status === 'completed' && interruptSpeechRooms.delete(jobId)) {
+          interruptSpeechRooms.add(roomResult.result.room_name);
+        }
 
         // Return result with progress info
         sendJsonResponse(res, 200, roomResult);
@@ -531,7 +543,7 @@ function startHybridServer() {
   // The DigiSelf LiveKit agent sends room audio to OUTPUT_WEBSOCKET_URL. Only rooms created
   // with Browser Direct off use it, so without the URL no agent connection is accepted.
   if (!outputWsUrl) {
-    console.warn('OUTPUT_WEBSOCKET_URL is not set: only Browser Direct mode is available');
+    console.warn('OUTPUT_WEBSOCKET_URL is not set: only Default mode and Browser Direct are available');
   }
 
   const pathname = outputWsUrl ? new URL(outputWsUrl).pathname : null;
@@ -664,7 +676,7 @@ function startHybridServer() {
   server.listen(httpPort, () => {
     console.log(`\n🚀 Hybrid HTTP/WebSocket server listening on port ${httpPort}`);
     console.log(`   - HTTP endpoints: http://localhost:${httpPort}`);
-    console.log(`   - WebSocket path: ${pathname ? `ws://localhost:${httpPort}${pathname}` : '(disabled, Browser Direct only)'}`);
+    console.log(`   - WebSocket path: ${pathname ? `ws://localhost:${httpPort}${pathname}` : '(disabled, Default mode and Browser Direct only)'}`);
     console.log(`   - Audio file available at: http://localhost:${httpPort}/testcase_1.wav`);
     console.log('\n=== API Endpoints ===');
     console.log(`GET  http://localhost:${httpPort}/api/admin/status`);

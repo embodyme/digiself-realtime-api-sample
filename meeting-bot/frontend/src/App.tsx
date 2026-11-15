@@ -1,17 +1,20 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import { followConversation, type TranscriptLine } from './conversation';
 import './App.css';
 
-const OUTPUT_WEBSOCKET_URL = import.meta.env.VITE_OUTPUT_WEBSOCKET_URL;
+// Only needed for Text, Audio and File modes (the meeting bot sends the meeting audio to this URL)
+const OUTPUT_WEBSOCKET_URL = import.meta.env.VITE_OUTPUT_WEBSOCKET_URL || '';
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:4000';
 
-if (!OUTPUT_WEBSOCKET_URL) {
-  throw new Error("Environment variable VITE_OUTPUT_WEBSOCKET_URL must be set.");
-}
+// Default: DigiSelf listens to the meeting, generates the replies and speaks them.
+// Text / Audio / File: this sample generates the replies itself and sends them to the Stream API.
+type Mode = 'default' | 'text' | 'audio' | 'file';
 
 interface BotResponse {
   bot_id?: string;
   bot_name?: string;
   meeting_url?: string;
+  conversation_url?: string;
   message?: string;
   error?: string;
 }
@@ -20,8 +23,13 @@ export default function App() {
   const [meetingUrl, setMeetingUrl] = useState('');
   const [botName, setBotName] = useState('Avatar');
   const [avatarId, setAvatarId] = useState('');
-  const [mode, setMode] = useState<'text' | 'audio' | 'file'>('text');
+  const [mode, setMode] = useState<Mode>('default');
   const [voiceId, setVoiceId] = useState('');
+  // Default mode: what the avatar is told and how it opens the conversation
+  const [instructions, setInstructions] = useState('');
+  const [greeting, setGreeting] = useState('');
+  const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
+  const closeConversationRef = useRef<(() => void) | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [progress, setProgress] = useState<string>('');
   const [response, setResponse] = useState<BotResponse | null>(null);
@@ -41,8 +49,16 @@ export default function App() {
     }
   };
 
+  // Stop following the conversation when the page is closed
+  useEffect(() => () => closeConversationRef.current?.(), []);
+
   const handleStartBot = async () => {
     if (isSubmittingRef.current || !meetingUrl.trim()) {
+      return;
+    }
+    const isDefault = mode === 'default';
+    if (!isDefault && !OUTPUT_WEBSOCKET_URL) {
+      setError('OUTPUT_WEBSOCKET_URL must be set to use Text, Audio and File modes.');
       return;
     }
 
@@ -50,12 +66,27 @@ export default function App() {
     setProgress('');
     setError(null);
     setResponse(null);
+    setTranscript([]);
+    closeConversationRef.current?.();
+    closeConversationRef.current = null;
     isSubmittingRef.current = true;
 
     try {
       // Step 1: Create bot (returns job_id immediately)
       console.log('Sending request to:', `${BACKEND_URL}/api/bots`);
-      const requestBody = {
+      const requestBody = isDefault ? {
+        bot_name: botName.trim(),
+        meeting_url: meetingUrl.trim(),
+        avatar_id: avatarId.trim(),
+        // `conversation` makes DigiSelf run the conversation. Every field is optional.
+        conversation: {
+          instructions: instructions.trim() || undefined,
+          greeting: greeting.trim() || undefined,
+          voice_id: voiceId.trim() || undefined,
+          // The time zone of this browser: the avatar takes today's date in it
+          time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        },
+      } : {
         bot_name: botName.trim(),
         meeting_url: meetingUrl.trim(),
         output_url: OUTPUT_WEBSOCKET_URL.trim(),
@@ -117,6 +148,15 @@ export default function App() {
       const data = waitData.result;
       console.log('Bot created:', data);
       setResponse(data);
+
+      if (isDefault) {
+        // Default: nothing else to do, the avatar is already talking with the meeting.
+        // Optional: show what the participants and the avatar say
+        if (data.conversation_url) {
+          closeConversationRef.current = followConversation(data.conversation_url, setTranscript);
+        }
+        return;
+      }
 
       // Send mode and voice_id to meeting bot backend after bot creation
       if (data.bot_id) {
@@ -214,17 +254,52 @@ export default function App() {
             <select
               id="mode"
               value={mode}
-              onChange={(e) => setMode(e.target.value as 'text' | 'audio' | 'file')}
+              onChange={(e) => setMode(e.target.value as Mode)}
               className="input"
               disabled={isLoading}
             >
+              <option value="default">Default (DigiSelf speech recognition, LLM and voice)</option>
               <option value="text">Text (OpenAI)</option>
               <option value="audio">Audio (OpenAI)</option>
               <option value="file">File (Audio URL)</option>
             </select>
           </div>
 
-          {mode === 'text' && (
+          {mode === 'default' && (
+            <>
+              <div className="form-group">
+                <label htmlFor="instructions" className="label">
+                  Instructions (Optional)
+                </label>
+                <textarea
+                  id="instructions"
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  placeholder="Who the avatar is and how it should answer"
+                  rows={3}
+                  className="input textarea"
+                  disabled={isLoading}
+                />
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="greeting" className="label">
+                  Greeting (Optional)
+                </label>
+                <input
+                  id="greeting"
+                  type="text"
+                  value={greeting}
+                  onChange={(e) => setGreeting(e.target.value)}
+                  placeholder="What the avatar says first"
+                  className="input"
+                  disabled={isLoading}
+                />
+              </div>
+            </>
+          )}
+
+          {(mode === 'default' || mode === 'text') && (
             <div className="form-group">
               <label htmlFor="voiceId" className="label">
                 Voice ID (Optional)
@@ -292,6 +367,22 @@ export default function App() {
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {transcript.length > 0 && (
+          <div className="transcript">
+            <div className="transcript-title">Conversation</div>
+            {transcript.map((line) => (
+              <div key={line.id} className={`transcript-line ${line.final ? '' : 'transcript-line-pending'}`}>
+                <span className="transcript-speaker">
+                  {line.role === 'avatar'
+                    ? response?.bot_name || 'Avatar'
+                    : line.speaker != null ? `Participant ${line.speaker}` : 'Participant'}:
+                </span>{' '}
+                {line.text}
+              </div>
+            ))}
           </div>
         )}
       </div>

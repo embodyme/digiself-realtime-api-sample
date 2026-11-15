@@ -6,16 +6,28 @@ import {
   useTracks,
   RoomContext,
 } from '@livekit/components-react';
-import { Room, RoomEvent, Track } from 'livekit-client';
+import { Room, RoomEvent, Track, createLocalAudioTrack, type LocalAudioTrack } from 'livekit-client';
 import '@livekit/components-styles';
 import { useState, useRef, useEffect } from 'react';
 import { BrowserDirectConnection } from './browserDirect';
+import { followConversation, type TranscriptLine } from './conversation';
 
-const LIVEKIT_SERVER_URL = 'wss://digiself-production-uit7o53m.livekit.cloud';
-const STREAM_API_URL = 'wss://stream-api.digiself.tech';
+const LIVEKIT_SERVER_URL = import.meta.env.VITE_LIVEKIT_SERVER_URL || 'wss://digiself-production-uit7o53m.livekit.cloud';
+const STREAM_API_URL = import.meta.env.VITE_STREAM_API_URL || 'wss://stream-api.digiself.tech';
 // Only needed when Browser Direct is off (the DigiSelf agent sends room audio to this URL)
 const OUTPUT_WEBSOCKET_URL = import.meta.env.VITE_OUTPUT_WEBSOCKET_URL || '';
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:3000';
+
+// Default: DigiSelf listens to the user, generates the replies and speaks them.
+// Text / Audio / File: this sample generates the replies itself and sends them to the Stream API.
+type Mode = 'default' | 'text' | 'audio' | 'file';
+
+const MODES: { value: Mode; title: string; description: string }[] = [
+  { value: 'default', title: 'Default', description: 'DigiSelf speech recognition, LLM and voice' },
+  { value: 'text', title: 'Text Mode', description: 'OpenAI gpt-realtime' },
+  { value: 'audio', title: 'Audio Mode', description: 'OpenAI gpt-realtime' },
+  { value: 'file', title: 'File Mode', description: 'Pre-recorded audio from URL' },
+];
 
 export default function App() {
   const [room] = useState(() => new Room({
@@ -24,11 +36,14 @@ export default function App() {
   }));
   const [roomName, setRoomName] = useState('');
   const [userName, setUserName] = useState('');
-  const [mode, setMode] = useState<'text' | 'audio' | 'file'>('text');
+  const [mode, setMode] = useState<Mode>('default');
   const [avatarId, setAvatarId] = useState('');
   const [avatarName, setAvatarName] = useState('');
   const [outputUrl, setOutputUrl] = useState(OUTPUT_WEBSOCKET_URL);
   const [voiceId, setVoiceId] = useState('');
+  // Default mode: what the avatar is told and how it opens the conversation
+  const [instructions, setInstructions] = useState('');
+  const [greeting, setGreeting] = useState('');
   const [interruptSpeech, setInterruptSpeech] = useState(false);
   const [browserDirect, setBrowserDirect] = useState(false);
   const [audioFileUrl, setAudioFileUrl] = useState('');
@@ -37,17 +52,23 @@ export default function App() {
   const [progress, setProgress] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [browserDirectSession, setBrowserDirectSession] = useState(false);
+  const [defaultSession, setDefaultSession] = useState(false);
+  const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
   const [audioPrewarm, setAudioPrewarm] = useState(false);
   const [micEnabled, setMicEnabled] = useState(true);
   const isConnectingRef = useRef(false);
   const browserDirectRef = useRef<BrowserDirectConnection | null>(null);
+  const closeConversationRef = useRef<(() => void) | null>(null);
 
   // Return to the start screen whenever the room disconnects (leave button or room closed)
   useEffect(() => {
     const handleDisconnected = () => {
       browserDirectRef.current?.close();
       browserDirectRef.current = null;
+      closeConversationRef.current?.();
+      closeConversationRef.current = null;
       setBrowserDirectSession(false);
+      setDefaultSession(false);
       setIsConnected(false);
     };
     room.on(RoomEvent.Disconnected, handleDisconnected);
@@ -149,11 +170,12 @@ export default function App() {
     if (isConnectingRef.current || !userName.trim()) {
       return;
     }
-    if (!browserDirect && !outputUrl.trim()) {
+    const isDefault = mode === 'default';
+    if (!isDefault && !browserDirect && !outputUrl.trim()) {
       setError('Output URL is required when Browser Direct is off.');
       return;
     }
-    if (browserDirect && mode === 'file' && !audioFileUrl.trim()) {
+    if (!isDefault && browserDirect && mode === 'file' && !audioFileUrl.trim()) {
       setError('Audio File URL is required for File Mode with Browser Direct.');
       return;
     }
@@ -163,14 +185,34 @@ export default function App() {
     setError(null);
     isConnectingRef.current = true;
 
+    // Default: the microphone, opened before the room is created and published once joined
+    let microphone: LocalAudioTrack | null = null;
+
     try {
+      if (isDefault) {
+        // The browser may ask for permission here, and the avatar greets the user as soon
+        // as it hears the microphone
+        microphone = await createLocalAudioTrack();
+      }
+
       // Step 1: Create room (returns job_id immediately)
       const roomCreationResponse = await fetch(`${BACKEND_URL}/api/rooms`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
+        body: JSON.stringify(isDefault ? {
+          avatar_id: avatarId.trim(),
+          avatar_name: avatarName.trim(),
+          // `conversation` makes DigiSelf run the conversation. Every field is optional.
+          conversation: {
+            instructions: instructions.trim() || undefined,
+            greeting: greeting.trim() || undefined,
+            voice_id: voiceId.trim() || undefined,
+            // The time zone of this browser: the avatar takes today's date in it
+            time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          },
+        } : {
           // Browser Direct does not use the backend WebSocket, so no output_url is sent
           output_url: browserDirect ? undefined : outputUrl.trim(),
           avatar_id: avatarId.trim(),
@@ -224,6 +266,29 @@ export default function App() {
       console.log("Room created:", roomData);
       const createdRoomName = roomData.room_name;
       console.log(`Connecting to room: ${createdRoomName}`);
+
+      if (isDefault) {
+        // Optional: show what the user and the avatar say. The connection receives only what
+        // happens after it opens, and the greeting comes half a second after the avatar first
+        // hears the microphone: connect before joining the room so that the greeting is shown
+        setTranscript([]);
+        if (roomData.conversation_url) {
+          closeConversationRef.current = followConversation(roomData.conversation_url, setTranscript);
+        }
+
+        // Default: join the room and publish the microphone. The avatar listens to it,
+        // greets the user and answers. Nothing else is needed.
+        const token = await getParticipantToken(createdRoomName);
+        await room.connect(LIVEKIT_SERVER_URL, token);
+        if (microphone) {
+          await room.localParticipant.publishTrack(microphone);
+          microphone = null;
+        }
+
+        setDefaultSession(true);
+        setIsConnected(true);
+        return;
+      }
 
       if (browserDirect) {
         // Browser Direct: the browser talks to OpenAI and the Stream API itself
@@ -284,6 +349,9 @@ export default function App() {
       // Release whatever was set up before the failure
       browserDirectRef.current?.close();
       browserDirectRef.current = null;
+      closeConversationRef.current?.();
+      closeConversationRef.current = null;
+      microphone?.stop();
       await room.disconnect();
     } finally {
       // The in-room view has its own RoomAudioRenderer
@@ -393,81 +461,33 @@ export default function App() {
                 Stream Mode:
               </label>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <label style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                  padding: '10px',
-                  backgroundColor: mode === 'text' ? '#e3f2fd' : 'white',
-                  border: `2px solid ${mode === 'text' ? '#2196f3' : '#ddd'}`,
-                  borderRadius: '6px',
-                  transition: 'all 0.2s'
-                }}>
-                  <input
-                    type="radio"
-                    name="mode"
-                    value="text"
-                    checked={mode === 'text'}
-                    onChange={(e) => setMode(e.target.value as 'text' | 'audio' | 'file')}
-                    disabled={isConnecting}
-                    style={{ cursor: 'pointer' }}
-                  />
-                  <div>
-                    <div style={{ fontWeight: 'bold', color: '#333' }}>Text Mode</div>
-                    <div style={{ fontSize: '12px', color: '#666' }}>OpenAI gpt-realtime</div>
-                  </div>
-                </label>
-                <label style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                  padding: '10px',
-                  backgroundColor: mode === 'audio' ? '#e3f2fd' : 'white',
-                  border: `2px solid ${mode === 'audio' ? '#2196f3' : '#ddd'}`,
-                  borderRadius: '6px',
-                  transition: 'all 0.2s'
-                }}>
-                  <input
-                    type="radio"
-                    name="mode"
-                    value="audio"
-                    checked={mode === 'audio'}
-                    onChange={(e) => setMode(e.target.value as 'text' | 'audio' | 'file')}
-                    disabled={isConnecting}
-                    style={{ cursor: 'pointer' }}
-                  />
-                  <div>
-                    <div style={{ fontWeight: 'bold', color: '#333' }}>Audio Mode</div>
-                    <div style={{ fontSize: '12px', color: '#666' }}>OpenAI gpt-realtime</div>
-                  </div>
-                </label>
-                <label style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                  padding: '10px',
-                  backgroundColor: mode === 'file' ? '#e3f2fd' : 'white',
-                  border: `2px solid ${mode === 'file' ? '#2196f3' : '#ddd'}`,
-                  borderRadius: '6px',
-                  transition: 'all 0.2s'
-                }}>
-                  <input
-                    type="radio"
-                    name="mode"
-                    value="file"
-                    checked={mode === 'file'}
-                    onChange={(e) => setMode(e.target.value as 'text' | 'audio' | 'file')}
-                    disabled={isConnecting}
-                    style={{ cursor: 'pointer' }}
-                  />
-                  <div>
-                    <div style={{ fontWeight: 'bold', color: '#333' }}>File Mode</div>
-                    <div style={{ fontSize: '12px', color: '#666' }}>Pre-recorded audio from URL</div>
-                  </div>
-                </label>
+                {MODES.map((option) => (
+                  <label key={option.value} style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    cursor: 'pointer',
+                    padding: '10px',
+                    backgroundColor: mode === option.value ? '#e3f2fd' : 'white',
+                    border: `2px solid ${mode === option.value ? '#2196f3' : '#ddd'}`,
+                    borderRadius: '6px',
+                    transition: 'all 0.2s'
+                  }}>
+                    <input
+                      type="radio"
+                      name="mode"
+                      value={option.value}
+                      checked={mode === option.value}
+                      onChange={() => setMode(option.value)}
+                      disabled={isConnecting}
+                      style={{ cursor: 'pointer' }}
+                    />
+                    <div>
+                      <div style={{ fontWeight: 'bold', color: '#333' }}>{option.title}</div>
+                      <div style={{ fontSize: '12px', color: '#666' }}>{option.description}</div>
+                    </div>
+                  </label>
+                ))}
               </div>
             </div>
 
@@ -529,8 +549,74 @@ export default function App() {
                 disabled={isConnecting}
               />
             </div>
+            {/* Instructions and greeting - Default mode only */}
+            {mode === 'default' && (
+              <>
+                <div>
+                  <label htmlFor="instructions" style={{
+                    display: 'block',
+                    marginBottom: '5px',
+                    fontWeight: 'bold',
+                    color: '#555'
+                  }}>
+                    Instructions (Optional):
+                  </label>
+                  <textarea
+                    id="instructions"
+                    value={instructions}
+                    onChange={(e) => setInstructions(e.target.value)}
+                    placeholder="Who the avatar is and how it should answer"
+                    rows={3}
+                    style={{
+                      width: '100%',
+                      padding: '12px',
+                      border: '2px solid #ddd',
+                      borderRadius: '6px',
+                      fontSize: '16px',
+                      fontFamily: 'inherit',
+                      boxSizing: 'border-box',
+                      marginBottom: '10px',
+                      backgroundColor: 'white',
+                      color: 'black',
+                      resize: 'vertical'
+                    }}
+                    disabled={isConnecting}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="greeting" style={{
+                    display: 'block',
+                    marginBottom: '5px',
+                    fontWeight: 'bold',
+                    color: '#555'
+                  }}>
+                    Greeting (Optional):
+                  </label>
+                  <input
+                    id="greeting"
+                    type="text"
+                    value={greeting}
+                    onChange={(e) => setGreeting(e.target.value)}
+                    placeholder="What the avatar says first"
+                    style={{
+                      width: '100%',
+                      padding: '12px',
+                      border: '2px solid #ddd',
+                      borderRadius: '6px',
+                      fontSize: '16px',
+                      boxSizing: 'border-box',
+                      marginBottom: '10px',
+                      backgroundColor: 'white',
+                      color: 'black'
+                    }}
+                    disabled={isConnecting}
+                  />
+                </div>
+              </>
+            )}
+
             {/* Output URL - the backend WebSocket is only used when Browser Direct is off */}
-            {!browserDirect && (
+            {mode !== 'default' && !browserDirect && (
               <div>
                 <label htmlFor="outputUrl" style={{
                   display: 'block',
@@ -562,7 +648,7 @@ export default function App() {
             )}
 
             {/* Audio File URL - sent to the Stream API by the browser in File Mode */}
-            {browserDirect && mode === 'file' && (
+            {mode !== 'default' && browserDirect && mode === 'file' && (
               <div>
                 <label htmlFor="audioFileUrl" style={{
                   display: 'block',
@@ -594,8 +680,8 @@ export default function App() {
               </div>
             )}
 
-            {/* Voice ID field - only for text mode */}
-            {mode === 'text' && (
+            {/* Voice ID field - the avatar's voice in Default and Text mode */}
+            {(mode === 'default' || mode === 'text') && (
               <div>
                 <label htmlFor="voiceId" style={{
                   display: 'block',
@@ -610,7 +696,7 @@ export default function App() {
                   type="text"
                   value={voiceId}
                   onChange={(e) => setVoiceId(e.target.value)}
-                  placeholder="Enter voice ID for text mode"
+                  placeholder="Enter voice ID"
                   style={{
                     width: '100%',
                     padding: '12px',
@@ -627,21 +713,25 @@ export default function App() {
               </div>
             )}
 
-            <ToggleSwitch
-              id="browserDirect"
-              label="Browser Direct:"
-              description="The browser talks to OpenAI and the DigiSelf Stream API directly. No backend WebSocket (ngrok) is needed."
-              value={browserDirect}
-              onChange={setBrowserDirect}
-              disabled={isConnecting}
-            />
-            <ToggleSwitch
-              id="interruptSpeech"
-              label="Interrupt Speech:"
-              value={interruptSpeech}
-              onChange={setInterruptSpeech}
-              disabled={isConnecting}
-            />
+            {mode !== 'default' && (
+              <>
+                <ToggleSwitch
+                  id="browserDirect"
+                  label="Browser Direct:"
+                  description="The browser talks to OpenAI and the DigiSelf Stream API directly. No backend WebSocket (ngrok) is needed."
+                  value={browserDirect}
+                  onChange={setBrowserDirect}
+                  disabled={isConnecting}
+                />
+                <ToggleSwitch
+                  id="interruptSpeech"
+                  label="Interrupt Speech:"
+                  value={interruptSpeech}
+                  onChange={setInterruptSpeech}
+                  disabled={isConnecting}
+                />
+              </>
+            )}
             <button
               onClick={createAndJoinRoom}
               disabled={isConnecting || !userName.trim()}
@@ -738,9 +828,13 @@ export default function App() {
   return (
     <RoomContext.Provider value={room}>
       <div data-lk-theme="default" style={{ height: '100vh' }}>
-        <MyVideoConference excludeLocal={browserDirectSession} />
+        <MyVideoConference excludeLocal={browserDirectSession || defaultSession} />
         <RoomAudioRenderer />
-        {browserDirectSession ? (
+        {defaultSession && <Transcript lines={transcript} />}
+        {defaultSession ? (
+          // Only the microphone is used in Default mode
+          <ControlBar controls={{ camera: false, screenShare: false, chat: false }} />
+        ) : browserDirectSession ? (
           <BrowserDirectControls
             micEnabled={micEnabled}
             onToggleMic={toggleMic}
@@ -842,6 +936,41 @@ function ToggleSwitch({ id, label, description, value, onChange, disabled }: {
   );
 }
 
+// What the user and the avatar said in Default mode, newest at the bottom
+function Transcript({ lines }: { lines: TranscriptLine[] }) {
+  const endRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: 'end' });
+  }, [lines]);
+
+  if (lines.length === 0) {
+    return null;
+  }
+  return (
+    <div style={{
+      position: 'absolute',
+      left: '16px',
+      bottom: 'calc(var(--lk-control-bar-height) + 16px)',
+      width: 'min(420px, calc(100vw - 32px))',
+      maxHeight: '35vh',
+      overflowY: 'auto',
+      padding: '12px',
+      borderRadius: '8px',
+      backgroundColor: 'rgba(0, 0, 0, 0.6)',
+      color: 'white',
+      fontSize: '14px',
+      lineHeight: 1.5
+    }}>
+      {lines.map((line) => (
+        <div key={line.id} style={{ marginBottom: '6px', opacity: line.final ? 1 : 0.6 }}>
+          <strong>{line.role === 'avatar' ? 'Avatar' : 'You'}:</strong> {line.text}
+        </div>
+      ))}
+      <div ref={endRef} />
+    </div>
+  );
+}
+
 // In Browser Direct the browser microphone goes to both OpenAI and LiveKit, so the
 // LiveKit ControlBar is replaced with a button that mutes both at once.
 function BrowserDirectControls({ micEnabled, onToggleMic, onLeave }: {
@@ -870,8 +999,8 @@ function MyVideoConference({ excludeLocal }: { excludeLocal: boolean }) {
     { onlySubscribed: false },
   );
 
-  // Filter out tracks from LiveKit Agents (IDs starting with "agent"), and in Browser
-  // Direct also the user's own tile so that only the avatar is shown
+  // Filter out tracks from LiveKit Agents (IDs starting with "agent"), and in Default mode
+  // and Browser Direct also the user's own tile so that only the avatar is shown
   const filteredTracks = tracks.filter(
     (track) => !track.participant.identity.startsWith('agent') &&
       !(excludeLocal && track.participant.isLocal)

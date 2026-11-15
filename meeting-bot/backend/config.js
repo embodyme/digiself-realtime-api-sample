@@ -11,10 +11,10 @@ config();
 /* ---------- API URL Constants ---------- */
 
 /** Base URL for the Stream API WebSocket connection */
-export const streamApiUrlBase = 'wss://stream-api.digiself.tech';
+export const streamApiUrlBase = process.env.DIGISELF_STREAM_API_URL || 'wss://stream-api.digiself.tech';
 
 /** Base URL for the Digiself API */
-export const digiselfApiBaseUrl = 'https://realtime-api.digiself.tech';
+export const digiselfApiBaseUrl = process.env.DIGISELF_API_BASE_URL || 'https://realtime-api.digiself.tech';
 
 /* ---------- Environment Variables ---------- */
 
@@ -136,13 +136,11 @@ export const botModes = new Map();
 
 /* ---------- Startup Validation ---------- */
 
-// Validate required environment variables
+// Default mode needs neither OpenAI nor the backend WebSocket: DigiSelf runs the conversation
 if (!outputWsUrl) {
-  console.error('OUTPUT_WEBSOCKET_URL is required');
-  process.exit(1);
+  console.warn('OUTPUT_WEBSOCKET_URL is not set: only Default mode is available');
 }
 
-if ((currentMode === 'text' || currentMode === 'audio') && !openaiApiKey) {
-  console.error('OPENAI_API_KEY is required for text and audio modes');
-  process.exit(1);
+if (!openaiApiKey) {
+  console.warn('OPENAI_API_KEY is not set: Text and Audio modes are not available');
 }
