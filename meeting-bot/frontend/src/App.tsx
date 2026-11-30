@@ -9,6 +9,7 @@ const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:4000';
 // Default: DigiSelf listens to the meeting, generates the replies and speaks them.
 // Text / Audio / File: this sample generates the replies itself and sends them to the Stream API.
 type Mode = 'default' | 'text' | 'audio' | 'file';
+type ProactiveSpeech = 'off' | 'patient' | 'eager';
 
 interface BotResponse {
   bot_id?: string;
@@ -28,6 +29,10 @@ export default function App() {
   // Default mode: what the avatar is told and how it opens the conversation
   const [instructions, setInstructions] = useState('');
   const [greeting, setGreeting] = useState('');
+  // Default mode: backchannels and speaking up after a silence, as a bot has them when
+  // nothing is sent
+  const [backchannel, setBackchannel] = useState(false);
+  const [proactiveSpeech, setProactiveSpeech] = useState<ProactiveSpeech>('off');
   const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
   const closeConversationRef = useRef<(() => void) | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -85,6 +90,10 @@ export default function App() {
           voice_id: voiceId.trim() || undefined,
           // The time zone of this browser: the avatar takes today's date in it
           time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          // Short listening responses ("mm-hm") while a participant is speaking
+          backchannel,
+          // Speaking up when nobody has spoken for a while: 'off', 'patient' or 'eager'
+          proactive_speech: proactiveSpeech,
         },
       } : {
         bot_name: botName.trim(),
@@ -258,7 +267,7 @@ export default function App() {
               className="input"
               disabled={isLoading}
             >
-              <option value="default">Default (DigiSelf speech recognition, LLM and voice)</option>
+              <option value="default">Default (DigiSelf conversation AI)</option>
               <option value="text">Text (OpenAI)</option>
               <option value="audio">Audio (OpenAI)</option>
               <option value="file">File (Audio URL)</option>
@@ -295,6 +304,39 @@ export default function App() {
                   className="input"
                   disabled={isLoading}
                 />
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="backchannel" className="label">
+                  Backchannel
+                </label>
+                <select
+                  id="backchannel"
+                  value={backchannel ? 'on' : 'off'}
+                  onChange={(e) => setBackchannel(e.target.value === 'on')}
+                  className="input"
+                  disabled={isLoading}
+                >
+                  <option value="off">Off</option>
+                  <option value="on">On (short listening responses such as "mm-hm" while a participant is speaking)</option>
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="proactiveSpeech" className="label">
+                  Proactive Speech
+                </label>
+                <select
+                  id="proactiveSpeech"
+                  value={proactiveSpeech}
+                  onChange={(e) => setProactiveSpeech(e.target.value as ProactiveSpeech)}
+                  className="input"
+                  disabled={isLoading}
+                >
+                  <option value="off">Off</option>
+                  <option value="patient">Patient</option>
+                  <option value="eager">Eager</option>
+                </select>
               </div>
             </>
           )}

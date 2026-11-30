@@ -27,6 +27,8 @@ Default is selected when the page opens. Use Text, Audio or File to see how to b
 - **Instructions**: who the avatar is and how it should answer (`conversation.instructions`)
 - **Greeting**: what the avatar says first (`conversation.greeting`). Without it, the avatar waits to be spoken to
 - **Voice ID**: the avatar's voice (`conversation.voice_id`). Without it, the avatar's default voice is used
+- **Backchannel**: short listening responses such as "mm-hm" while you are speaking (`conversation.backchannel`). On by default
+- **Proactive Speech**: the avatar speaks up by itself when nobody has spoken for a while (`conversation.proactive_speech`): Off, Patient or Eager (the default)
 
 While you talk, what you and the avatar say is shown on the screen. It is received through `conversation_url`, a WebSocket returned when the room is created.
 

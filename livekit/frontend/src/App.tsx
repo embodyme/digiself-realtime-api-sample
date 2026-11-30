@@ -21,9 +21,10 @@ const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:3000';
 // Default: DigiSelf listens to the user, generates the replies and speaks them.
 // Text / Audio / File: this sample generates the replies itself and sends them to the Stream API.
 type Mode = 'default' | 'text' | 'audio' | 'file';
+type ProactiveSpeech = 'off' | 'patient' | 'eager';
 
 const MODES: { value: Mode; title: string; description: string }[] = [
-  { value: 'default', title: 'Default', description: 'DigiSelf speech recognition, LLM and voice' },
+  { value: 'default', title: 'Default', description: 'DigiSelf conversation AI' },
   { value: 'text', title: 'Text Mode', description: 'OpenAI gpt-realtime' },
   { value: 'audio', title: 'Audio Mode', description: 'OpenAI gpt-realtime' },
   { value: 'file', title: 'File Mode', description: 'Pre-recorded audio from URL' },
@@ -44,6 +45,10 @@ export default function App() {
   // Default mode: what the avatar is told and how it opens the conversation
   const [instructions, setInstructions] = useState('');
   const [greeting, setGreeting] = useState('');
+  // Default mode: backchannels and speaking up after a silence, as a room has them when
+  // nothing is sent
+  const [backchannel, setBackchannel] = useState(true);
+  const [proactiveSpeech, setProactiveSpeech] = useState<ProactiveSpeech>('eager');
   const [interruptSpeech, setInterruptSpeech] = useState(false);
   const [browserDirect, setBrowserDirect] = useState(false);
   const [audioFileUrl, setAudioFileUrl] = useState('');
@@ -211,6 +216,10 @@ export default function App() {
             voice_id: voiceId.trim() || undefined,
             // The time zone of this browser: the avatar takes today's date in it
             time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            // Short listening responses ("mm-hm") while the participant is speaking
+            backchannel,
+            // Speaking up when nobody has spoken for a while: 'off', 'patient' or 'eager'
+            proactive_speech: proactiveSpeech,
           },
         } : {
           // Browser Direct does not use the backend WebSocket, so no output_url is sent
@@ -711,6 +720,53 @@ export default function App() {
                   disabled={isConnecting}
                 />
               </div>
+            )}
+
+            {/* Backchannels and speaking up after a silence - Default mode only */}
+            {mode === 'default' && (
+              <>
+                <ToggleSwitch
+                  id="backchannel"
+                  label="Backchannel:"
+                  description={'The avatar gives short listening responses such as "mm-hm" while you are speaking.'}
+                  value={backchannel}
+                  onChange={setBackchannel}
+                  disabled={isConnecting}
+                />
+                <div>
+                  <label htmlFor="proactiveSpeech" style={{
+                    display: 'block',
+                    marginBottom: '5px',
+                    fontWeight: 'bold',
+                    color: '#555'
+                  }}>
+                    Proactive Speech:
+                  </label>
+                  <select
+                    id="proactiveSpeech"
+                    value={proactiveSpeech}
+                    onChange={(e) => setProactiveSpeech(e.target.value as ProactiveSpeech)}
+                    style={{
+                      width: '100%',
+                      padding: '12px',
+                      border: '2px solid #ddd',
+                      borderRadius: '6px',
+                      fontSize: '16px',
+                      boxSizing: 'border-box',
+                      backgroundColor: 'white',
+                      color: 'black'
+                    }}
+                    disabled={isConnecting}
+                  >
+                    <option value="off">Off</option>
+                    <option value="patient">Patient</option>
+                    <option value="eager">Eager</option>
+                  </select>
+                  <div style={{ fontSize: '12px', color: '#666', marginTop: '5px', marginBottom: '10px' }}>
+                    The avatar speaks up by itself when nobody has spoken for a while.
+                  </div>
+                </div>
+              </>
             )}
 
             {mode !== 'default' && (

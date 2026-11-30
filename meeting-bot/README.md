@@ -27,6 +27,8 @@ Default is selected when the page opens. Use Text, Audio or File to see how to b
 - **Instructions**: who the avatar is and how it should answer (`conversation.instructions`)
 - **Greeting**: what the avatar says after it joins the meeting (`conversation.greeting`). Without it, the avatar waits to be spoken to
 - **Voice ID**: the avatar's voice (`conversation.voice_id`). Without it, the avatar's default voice is used
+- **Backchannel**: short listening responses such as "mm-hm" while a participant is speaking (`conversation.backchannel`). Off by default
+- **Proactive Speech**: the avatar speaks up by itself when nobody has spoken for a while (`conversation.proactive_speech`): Off (default), Patient or Eager
 
 After the bot joins, what the participants and the avatar say is shown on the page. It is received through `conversation_url`, a WebSocket returned when the bot is created.
 
